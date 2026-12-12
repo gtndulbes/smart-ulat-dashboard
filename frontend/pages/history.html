@@ -76,26 +76,38 @@
   </div>
 
   <!-- Table -->
-  <div class="scada-card overflow-hidden !p-0">
-    <div class="table-wrapper">
+  <div class="scada-card !p-0">
+    <div class="w-full overflow-x-auto">
       <table class="min-w-full text-sm">
         <thead>
           <tr class="border-b border-slate-800/60 text-[10px] uppercase tracking-widest text-slate-500">
-            <th class="text-left px-3 py-3 font-semibold">Timestamp</th>
-            <th class="text-right px-3 py-3 font-semibold">T (°C)</th>
-            <th class="text-right px-3 py-3 font-semibold">RH (%)</th>
-            <th class="text-right px-3 py-3 font-semibold">NH₃ (ppm)</th>
-            <th class="text-right px-3 py-3 font-semibold">V (V)</th>
-            <th class="text-right px-3 py-3 font-semibold">I (A)</th>
-            <th class="text-right px-3 py-3 font-semibold">P (W)</th>
-            <th class="text-right px-3 py-3 font-semibold">Peltier</th>
-            <th class="text-right px-3 py-3 font-semibold">Exhaust</th>
-            <th class="text-right px-3 py-3 font-semibold">Status</th>
+            <th class="text-left px-3 py-3 font-semibold whitespace-nowrap">Timestamp (WIB)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">T (°C)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">RH (%)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">NH₃ (ppm)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">V (V)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">I (A)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">P (W)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Pel. Stat</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Pel. PWM</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Exh. PWM</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">HS. PWM</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Sys. Stat</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Err (°C)</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Δ Err</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Kp</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Ki</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Kd</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">PID Out</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">Pwr Stat</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">SHT31</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">MQ135</th>
+            <th class="text-right px-3 py-3 font-semibold whitespace-nowrap">INA226</th>
           </tr>
         </thead>
         <tbody id="hist-tbody" class="text-slate-300">
           <tr>
-            <td colspan="10" class="px-3 py-12 text-center text-slate-500">
+            <td colspan="22" class="px-3 py-12 text-center text-slate-500">
               Memuat data historis…
             </td>
           </tr>

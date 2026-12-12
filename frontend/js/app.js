@@ -139,8 +139,6 @@
   // ============================================================
   // HEALTH POLL — DENGAN DEBOUNCE
   // ============================================================
-  // FIX: force=true → bypass debounce (untuk initial check)
-  //      force=false (default) → skip jika < HEALTH_DEBOUNCE_MS sejak terakhir
   async function checkHealth(force = false) {
     const now = Date.now();
     if (!force && now - lastHealthCheck < HEALTH_DEBOUNCE_MS) {
@@ -209,6 +207,12 @@
 
     window.addEventListener('unhandledrejection', (e) => {
       const msg = e.reason?.message || String(e.reason) || 'Promise rejection';
+      
+      // ★ FIX: Abaikan error 'M_ID' atau error dari ekstensi browser
+      if (msg.includes('M_ID') || msg.includes('Extension context invalidated')) {
+        return; // Jangan tampilkan popup merah
+      }
+
       console.error('[UnhandledRejection]', msg);
       if (typeof Alerts !== 'undefined' && Alerts.add) {
         Alerts.add({ severity: 'WARNING', title: 'Async Error', message: msg.slice(0, 120), timestamp: new Date().toISOString() });
@@ -218,7 +222,7 @@
 
   function setupNetworkDetector() {
     window.addEventListener('online', () => {
-      checkHealth(false);   // ← FIX: pakai debounce
+      checkHealth(false);
       if (typeof WSClient !== 'undefined' && !WSClient.isConnected()) WSClient.connect();
     });
     window.addEventListener('offline', () => {
@@ -250,7 +254,7 @@
   function setupVisibilityHandler() {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
-        checkHealth(false);   // ← FIX: pakai debounce (sebelumnya tanpa debounce)
+        checkHealth(false);
         if (typeof WSClient !== 'undefined' && !WSClient.isConnected()) WSClient.connect();
       }
     });

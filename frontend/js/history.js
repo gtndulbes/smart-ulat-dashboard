@@ -40,6 +40,23 @@ const History = (() => {
   }
 
   // ----------------------------------------
+  // Helper: Format Timestamp (UTC -> WIB)
+  // ----------------------------------------
+  function _formatTimestamp(val) {
+    if (!val) return '—';
+    
+    // Parse string tanggal
+    let dateObj = new Date(val);
+    if (isNaN(dateObj.getTime())) {
+      return String(val).replace('T', ' ').replace(/\.\d+Z?$/, '').replace('Z', '');
+    }
+
+    // Konversi ke Waktu Indonesia Barat (Asia/Jakarta)
+    // Format 'sv-SE' otomatis menghasilkan YYYY-MM-DD HH:mm:ss
+    return dateObj.toLocaleString('sv-SE', { timeZone: 'Asia/Jakarta' });
+  }
+
+  // ----------------------------------------
   // Fetch
   // ----------------------------------------
   async function fetchHistory() {
@@ -92,7 +109,7 @@ const History = (() => {
     if (!el['hist-tbody']) return;
     el['hist-tbody'].innerHTML = `
       <tr>
-        <td colspan="10" class="px-3 py-12 text-center text-slate-500">
+        <td colspan="22" class="px-3 py-12 text-center text-slate-500">
           <div class="inline-flex items-center gap-3">
             <div class="w-2 h-2 rounded-full bg-neon-cyan animate-pulse"></div>
             <span class="text-sm">Memuat data…</span>
@@ -109,7 +126,7 @@ const History = (() => {
     if (!el['hist-tbody']) return;
     el['hist-tbody'].innerHTML = `
       <tr>
-        <td colspan="10" class="px-3 py-12 text-center">
+        <td colspan="22" class="px-3 py-12 text-center">
           <p class="text-red-300 text-sm mb-1">✗ Gagal memuat data</p>
           <p class="text-slate-500 text-xs font-mono">${Utils.escapeHtml(msg)}</p>
         </td>
@@ -134,7 +151,7 @@ const History = (() => {
     if (state.rows.length === 0) {
       tbody.innerHTML = `
         <tr>
-          <td colspan="10" class="px-3 py-16 text-center">
+          <td colspan="22" class="px-3 py-16 text-center">
             <div class="inline-flex flex-col items-center gap-3 max-w-md mx-auto">
               <div class="w-14 h-14 rounded-full bg-navy-700 border border-slate-700/60 flex items-center justify-center">
                 <svg xmlns="http://www.w3.org/2000/svg" class="w-6 h-6 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -163,7 +180,9 @@ const History = (() => {
       'Timestamp', 'Temperature (°C)', 'Humidity (%RH)', 'NH3 (ppm)',
       'Voltage (V)', 'Current (A)', 'Power (W)',
       'Peltier Status', 'Peltier PWM', 'Exhaust PWM', 'Heatsink PWM',
-      'System Status'
+      'System Status',
+      'Error (°C)', 'Delta Error (°C/s)', 'Kp', 'Ki', 'Kd', 'PID Output',
+      'Power Status', 'SHT31', 'MQ135', 'INA226'
     ];
 
     const html = state.rows.map((row) => {
@@ -172,7 +191,8 @@ const History = (() => {
         if (v === undefined || v === null || v === '') v = '—';
 
         if (col === 'Timestamp') {
-          return `<td class="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">${Utils.escapeHtml(v)}</td>`;
+          const cleanTs = _formatTimestamp(v);
+          return `<td class="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap">${Utils.escapeHtml(cleanTs)}</td>`;
         }
         if (col === 'System Status') {
           const isSafe = String(v).toUpperCase() === 'SAFE_MODE';
@@ -186,9 +206,9 @@ const History = (() => {
           return `<td class="px-3 py-2 text-right"><span class="scada-badge ${cls}">${Utils.escapeHtml(v)}</span></td>`;
         }
         if (typeof v === 'number' || /^-?\d/.test(String(v))) {
-          return `<td class="px-3 py-2 text-right font-mono text-slate-300">${Utils.escapeHtml(v)}</td>`;
+          return `<td class="px-3 py-2 text-right font-mono text-slate-300 whitespace-nowrap">${Utils.escapeHtml(v)}</td>`;
         }
-        return `<td class="px-3 py-2 text-slate-300">${Utils.escapeHtml(v)}</td>`;
+        return `<td class="px-3 py-2 text-slate-300 whitespace-nowrap">${Utils.escapeHtml(v)}</td>`;
       }).join('');
 
       return `<tr class="border-b border-slate-800/40 hover:bg-navy-700/30">${cells}</tr>`;
@@ -253,7 +273,11 @@ const History = (() => {
     const lines = [];
     lines.push(cols.map(escape).join(','));
     state.rows.forEach((r) => {
-      lines.push(cols.map((c) => escape(r[c])).join(','));
+      const rowData = cols.map((c) => {
+        if (c === 'Timestamp') return escape(_formatTimestamp(r[c]));
+        return escape(r[c]);
+      });
+      lines.push(rowData.join(','));
     });
 
     const csv = '\uFEFF' + lines.join('\r\n');
@@ -279,7 +303,11 @@ const History = (() => {
     const cols = state.headers.length ? state.headers : Object.keys(state.rows[0]);
     const lines = [cols.join('\t')];
     state.rows.forEach((r) => {
-      lines.push(cols.map((c) => String(r[c] ?? '')).join('\t'));
+      const rowData = cols.map((c) => {
+        if (c === 'Timestamp') return _formatTimestamp(r[c]);
+        return String(r[c] ?? '');
+      });
+      lines.push(rowData.join('\t'));
     });
 
     const tsv = '\uFEFF' + lines.join('\r\n');

@@ -8,12 +8,7 @@
  *   - Deep merge dengan config existing (partial update OK)
  *   - Range check per field
  *   - Cross-field validation (vMin < vMax, dst)
- *
- * Cara pakai:
- *   const v = require('./validation/configValidation');
- *   const r = v.validate(req.body, currentConfig);
- *   if (!r.ok) return res.status(400).json({ error: r.error });
- *   // r.config — config lengkap yang sudah valid
+ *   - Dukungan controlMode & parameter Hysteresis untuk On-Off
  * ============================================================
  */
 
@@ -23,6 +18,13 @@
 // Schema nested — min/max per field
 // ------------------------------------------------------------
 const SCHEMA = {
+  // ★ BARU: Mode Kontrol & Parameter On-Off
+  controlMode: { min: 0, max: 1 },
+  hystTemp:    { min: 0.1, max: 5.0 },
+  hystHum:     { min: 0.1, max: 20.0 },
+  hystNH3:     { min: 0.1, max: 10.0 },
+  hystPeltier: { min: 0.1, max: 5.0 },
+
   setpoint: {
     temperature:  { min: 20,   max: 35   },
     humidity:     { min: 40,   max: 95   },
@@ -250,7 +252,14 @@ function toFlat(cfg) {
     iMax:     cfg.power?.currentMax,
     pMax:     cfg.power?.powerMax,
 
-    mode:     cfg.mode
+    mode:     cfg.mode,
+
+    // ★ BARU: Kirim parameter On-Off ke ESP32
+    controlMode: cfg.controlMode,
+    hystTemp:    cfg.hystTemp,
+    hystHum:     cfg.hystHum,
+    hystNH3:     cfg.hystNH3,
+    hystPeltier: cfg.hystPeltier
   };
 }
 
