@@ -40,6 +40,21 @@
     </div>
   </div>
 
+  <!-- ★ BARU: Control Strategy -->
+  <div class="scada-card">
+    <p class="scada-label">Control Strategy</p>
+    <h3 class="scada-title-sm">Metode Kendali</h3>
+    <p class="text-xs text-slate-500 mt-1">Pilih otak sistem: Fuzzy-PID (halus) atau On-Off (Bang-Bang).</p>
+    
+    <div class="mt-4 max-w-sm">
+      <label class="text-[10px] uppercase tracking-widest text-slate-500">Mode Kontrol Aktif</label>
+      <select id="cfg-control-mode" class="mt-1 w-full bg-navy-900 border border-slate-700/60 rounded-md px-3 py-2 text-sm text-slate-200 focus:border-neon-cyan/60 focus:outline-none appearance-none">
+        <option value="0">Fuzzy-PID Adaptive (Default)</option>
+        <option value="1">On-Off / Bang-Bang (Pengujian)</option>
+      </select>
+    </div>
+  </div>
+
   <div class="scada-card">
     <p class="scada-label">PID Controller</p>
     <h3 class="scada-title-sm">PID Gains</h3>

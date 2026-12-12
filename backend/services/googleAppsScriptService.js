@@ -1,6 +1,18 @@
 /**
  * ============================================================
  * googleAppsScriptService.js
+ * ------------------------------------------------------------
+ * Service untuk komunikasi dengan Google Apps Script Web App.
+ *
+ * Fitur:
+ *   - POST JSON (appendRow) dengan retry + exponential backoff
+ *   - GET JSON (readSheet) dengan redirect handling
+ *   - Deteksi auth-redirect (deployment bukan anonim) → fail fast
+ *   - Deteksi 405 (POST ke halaman login) → fail fast
+ *   - Klasifikasi error permanen vs transien (retry hanya transien)
+ *   - GAS 2-step flow: POST /exec → 302 → GET googleusercontent
+ *     (user_content_key single-use, HARUS di-fetch via GET)
+ *   - Simulation mode support
  * ============================================================
  */
 
@@ -15,6 +27,9 @@ const logger = require('../utils/logger');
 
 const log = logger.scope('GAS');
 
+// ============================================================
+// Stats
+// ============================================================
 const stats = {
   sent: 0,
   success: 0,
@@ -22,20 +37,73 @@ const stats = {
   timeouts: 0,
   retries: 0,
   reads: 0,
+  redirects: 0,
   lastSuccessAt: null,
   lastErrorAt: null,
   lastErrorMessage: null,
   consecutiveFails: 0
 };
 
-// ------------------------------------------------------------
+// ============================================================
+// Redirect classification helpers
+// ============================================================
+
+/**
+ * Redirect ke halaman login Google → deployment GAS BUKAN anonim.
+ * Penyebab: "Execute as" ≠ "Me", atau "Who has access" ≠ "Anyone".
+ */
+function _isAuthRedirect(location) {
+  if (!location) return false;
+  const loc = location.toLowerCase();
+  return (
+    loc.includes('accounts.google.com') ||
+    loc.includes('/servicelogin') ||
+    loc.includes('/signin') ||
+    loc.includes('/consent')
+  );
+}
+
+/**
+ * Redirect GAS data — hasil doPost() di-fetch dari endpoint ini.
+ * WAJIB di-follow dengan GET, bukan POST.
+ *
+ * Pola: POST /exec → 302 → script.googleusercontent.com/macros/echo?user_content_key=...
+ * Endpoint googleusercontent hanya menerima GET dengan user_content_key (single-use).
+ */
+function _isGASDataRedirect(location) {
+  if (!location) return false;
+  const loc = location.toLowerCase();
+  return (
+    loc.includes('script.googleusercontent.com') ||
+    loc.includes('googleusercontent.com/macros/')
+  );
+}
+
+/**
+ * Bangun error "permanen" — retry tidak akan menolong.
+ */
+function _permanentError(msg) {
+  const err = new Error(msg);
+  err.permanent = true;
+  return err;
+}
+
+// ============================================================
 // POST JSON
 // ------------------------------------------------------------
-function postJSON(url, body, timeoutMs) {
+// Alur GAS:
+//   1. POST /exec (dengan body JSON) → 302
+//   2. GET <redirect-location>      → 200 + JSON hasil doPost()
+//
+// Kalau redirect-nya ke googleusercontent.com, kita WAJIB pakai
+// GET. Kalau pakai POST, googleusercontent akan balas HTML error
+// (ppConfig / 405 / 411).
+// ============================================================
+function postJSON(url, body, timeoutMs, depth = 0) {
   return new Promise((resolve, reject) => {
     let parsed;
     try { parsed = new URL(url); }
-    catch { return reject(new Error('URL tidak valid: ' + url)); }
+    catch { return reject(_permanentError('URL tidak valid: ' + url)); }
 
     const lib = parsed.protocol === 'https:' ? https : http;
     const payload = JSON.stringify(body);
@@ -57,32 +125,102 @@ function postJSON(url, body, timeoutMs) {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return postJSON(res.headers.location, body, timeoutMs).then(resolve).catch(reject);
+        const status = res.statusCode;
+        const location = res.headers.location;
+
+        // ─── Redirect handling ───────────────────────────────
+        if (status >= 300 && status < 400 && location) {
+          stats.redirects += 1;
+
+          // ❌ Auth redirect → deployment bukan anonim. Fail fast.
+          if (_isAuthRedirect(location)) {
+            return reject(_permanentError(
+              'GAS_DEPLOYMENT_NOT_ANONYMOUS: Redirect ke login Google. ' +
+              'Fix: Manage deployments → Execute as = "Me", Who has access = "Anyone". ' +
+              `Location: ${location.slice(0, 100)}`
+            ));
+          }
+
+          // ✅ GAS data redirect → follow dengan GET (BUKAN POST!)
+          // googleusercontent.com/macros/echo hanya menerima GET.
+          // user_content_key single-use; POST/retry akan ditolak.
+          if (_isGASDataRedirect(location)) {
+            if (depth >= 3) {
+              return reject(_permanentError(
+                `Terlalu banyak redirect GAS data (${depth}). Kemungkinan loop.`
+              ));
+            }
+            return getJSON(location, timeoutMs, depth + 1)
+              .then(resolve).catch(reject);
+          }
+
+          // ⚠️ Redirect lain — follow dengan POST, max 3x
+          if (depth >= 3) {
+            return reject(_permanentError(
+              `Terlalu banyak redirect (${depth}): ${location.slice(0, 100)}`
+            ));
+          }
+          return postJSON(location, body, timeoutMs, depth + 1)
+            .then(resolve).catch(reject);
         }
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          return reject(new Error(`HTTP ${res.statusCode}: ${data.slice(0, 200)}`));
+
+        // ─── 405: POST ditolak ───────────────────────────────
+        if (status === 405) {
+          return reject(_permanentError(
+            'GAS_405: POST ditolak. Kemungkinan: ' +
+            '(1) deployment bukan anonim, ' +
+            '(2) URL pakai /dev bukan /exec, ' +
+            '(3) URL dari "Test deployment" bukan "Manage deployments". ' +
+            `Body: ${data.slice(0, 120)}`
+          ));
         }
+
+        // ─── 4xx lain: permanen (kecuali 408/429) ────────────
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          return reject(_permanentError(
+            `HTTP ${status}: ${data.slice(0, 200)}`
+          ));
+        }
+
+        // ─── 5xx atau status aneh: transien (boleh retry) ────
+        if (status < 200 || status >= 300) {
+          return reject(new Error(`HTTP ${status}: ${data.slice(0, 200)}`));
+        }
+
+        // ─── Sukses: parse JSON ──────────────────────────────
         try { resolve(JSON.parse(data)); }
-        catch { reject(new Error('Response bukan JSON: ' + data.slice(0, 200))); }
+        catch {
+          reject(_permanentError(
+            'Response bukan JSON: ' + data.slice(0, 200)
+          ));
+        }
       });
     });
 
-    req.on('timeout', () => { req.destroy(); reject(new Error(`Timeout ${timeoutMs}ms`)); });
+    req.on('timeout', () => {
+      const err = new Error(`Timeout ${timeoutMs}ms`);
+      err.code = 'ETIMEDOUT';
+      req.destroy(err);
+      reject(err);
+    });
     req.on('error', reject);
     req.write(payload);
     req.end();
   });
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // GET JSON
 // ------------------------------------------------------------
-function getJSON(url, timeoutMs) {
+// Dipakai untuk:
+//   1. readSheet() query langsung
+//   2. fetch hasil doPost() setelah redirect (user_content_key)
+// ============================================================
+function getJSON(url, timeoutMs, depth = 0) {
   return new Promise((resolve, reject) => {
     let parsed;
     try { parsed = new URL(url); }
-    catch { return reject(new Error('URL tidak valid: ' + url)); }
+    catch { return reject(_permanentError('URL tidak valid: ' + url)); }
 
     const lib = parsed.protocol === 'https:' ? https : http;
 
@@ -99,26 +237,69 @@ function getJSON(url, timeoutMs) {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
       res.on('end', () => {
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          return getJSON(res.headers.location, timeoutMs).then(resolve).catch(reject);
+        const status = res.statusCode;
+        const location = res.headers.location;
+
+        // ─── Redirect handling ───────────────────────────────
+        if (status >= 300 && status < 400 && location) {
+          stats.redirects += 1;
+
+          if (_isAuthRedirect(location)) {
+            return reject(_permanentError(
+              'GAS_DEPLOYMENT_NOT_ANONYMOUS (GET): Redirect ke login Google. ' +
+              'Fix: Manage deployments → Execute as = "Me", Who has access = "Anyone". ' +
+              `Location: ${location.slice(0, 100)}`
+            ));
+          }
+          if (depth >= 3) {
+            return reject(_permanentError(
+              `Terlalu banyak redirect (${depth}): ${location.slice(0, 100)}`
+            ));
+          }
+          // GET → GET (aman untuk semua redirect)
+          return getJSON(location, timeoutMs, depth + 1)
+            .then(resolve).catch(reject);
         }
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          return reject(new Error(`HTTP ${res.statusCode}: ${data.slice(0, 200)}`));
+
+        // ─── 4xx: permanen (kecuali 408/429) ─────────────────
+        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          return reject(_permanentError(
+            `HTTP ${status}: ${data.slice(0, 200)}`
+          ));
         }
+
+        // ─── 5xx atau aneh: transien ─────────────────────────
+        if (status < 200 || status >= 300) {
+          return reject(new Error(`HTTP ${status}: ${data.slice(0, 200)}`));
+        }
+
+        // ─── Sukses: parse JSON ──────────────────────────────
         try { resolve(JSON.parse(data)); }
-        catch { reject(new Error('Response bukan JSON: ' + data.slice(0, 200))); }
+        catch {
+          reject(_permanentError(
+            'Response bukan JSON: ' + data.slice(0, 200)
+          ));
+        }
       });
     });
 
-    req.on('timeout', () => { req.destroy(); reject(new Error(`Timeout ${timeoutMs}ms`)); });
+    req.on('timeout', () => {
+      const err = new Error(`Timeout ${timeoutMs}ms`);
+      err.code = 'ETIMEDOUT';
+      req.destroy(err);
+      reject(err);
+    });
     req.on('error', reject);
     req.end();
   });
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // appendRow
 // ------------------------------------------------------------
+// Retry loop dengan backoff eksponensial. Error permanen
+// (auth-redirect, 4xx, 405) langsung break — tidak retry.
+// ============================================================
 async function appendRow(sheetName, row, opts = {}) {
   if (!config.gas.enabled) {
     return { success: false, skipped: true, reason: 'GAS_WEB_APP_URL belum diisi' };
@@ -133,7 +314,12 @@ async function appendRow(sheetName, row, opts = {}) {
   const retryDelayMs = opts.retryDelayMs ?? config.gas.retryDelayMs ?? 2000;
   const timeoutMs = config.gas.timeoutMs ?? 15000;
 
-  const body = { token: config.gas.webAppToken || '', sheet: sheetName, action: 'append', row };
+  const body = {
+    token: config.gas.webAppToken || '',
+    sheet: sheetName,
+    action: 'append',
+    row
+  };
 
   stats.sent += 1;
   let lastErr = null;
@@ -141,6 +327,7 @@ async function appendRow(sheetName, row, opts = {}) {
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       const resp = await postJSON(config.gas.webAppUrl, body, timeoutMs);
+
       if (resp && resp.success === true) {
         stats.success += 1;
         stats.consecutiveFails = 0;
@@ -148,15 +335,33 @@ async function appendRow(sheetName, row, opts = {}) {
         if (attempt > 0) stats.retries += attempt;
         return { success: true, sheet: sheetName, response: resp };
       }
-      lastErr = new Error(resp?.error || 'GAS balas success:false');
+
+      // GAS balas success:false — biasanya error validasi
+      // (token salah, row bukan array, sheet tidak ada). Permanen.
+      lastErr = _permanentError(resp?.error || 'GAS balas success:false');
       break;
+
     } catch (err) {
       lastErr = err;
-      if (/timeout/i.test(err.message)) stats.timeouts += 1;
+
+      // Cek timeout untuk stats
+      if (err.code === 'ETIMEDOUT' || /timeout/i.test(err.message)) {
+        stats.timeouts += 1;
+      }
+
+      // ═══ Error permanen → JANGAN retry ═══
+      if (err.permanent === true) {
+        log.error(`✗ GAS error PERMANEN (skip retry): ${err.message}`);
+        break;
+      }
+
+      // ═══ Error transien → retry dengan backoff ═══
       if (attempt < maxRetries) {
         stats.retries += 1;
         const delay = retryDelayMs * Math.pow(2, attempt);
-        log.warn(`GAS retry ${attempt + 1}/${maxRetries} (${err.message}) in ${delay}ms`);
+        log.warn(
+          `GAS retry ${attempt + 1}/${maxRetries} (${err.message}) in ${delay}ms`
+        );
         await new Promise((r) => setTimeout(r, delay));
       }
     }
@@ -167,15 +372,15 @@ async function appendRow(sheetName, row, opts = {}) {
   stats.lastErrorAt = new Date().toISOString();
   stats.lastErrorMessage = lastErr ? lastErr.message : 'unknown';
   log.error(`✗ GAS appendRow gagal: ${stats.lastErrorMessage}`);
+
   return { success: false, sheet: sheetName, error: stats.lastErrorMessage };
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // readSheet — query ke GAS
 // ------------------------------------------------------------
-/**
- * @param {object} opts — { sheet, limit, offset, from, to, search }
- */
+// @param {object} opts — { sheet, limit, offset, from, to, search }
+// ============================================================
 async function readSheet(opts = {}) {
   const sheet = opts.sheet || 'Log';
   const limit = Math.max(1, Math.min(opts.limit || 100, 1000));
@@ -184,9 +389,7 @@ async function readSheet(opts = {}) {
   const to = opts.to || '';
   const search = opts.search || '';
 
-  // ----------------------------------------
-  // Guard: GAS belum dikonfigurasi
-  // ----------------------------------------
+  // ─── Guard: GAS belum dikonfigurasi ───
   if (!config.gas.enabled) {
     log.debug('readSheet: GAS belum dikonfigurasi — return empty');
     return {
@@ -203,9 +406,7 @@ async function readSheet(opts = {}) {
     };
   }
 
-  // ----------------------------------------
-  // Simulation mode — return empty (tanpa dummy)
-  // ----------------------------------------
+  // ─── Simulation mode ───
   if (config.simulationMode) {
     log.debug('readSheet: SIMULATION_MODE — return empty (no dummy)');
     return {
@@ -222,9 +423,7 @@ async function readSheet(opts = {}) {
     };
   }
 
-  // ----------------------------------------
-  // GET request ke GAS
-  // ----------------------------------------
+  // ─── GET request ke GAS ───
   const params = new URLSearchParams({
     action: 'read',
     token: config.gas.webAppToken || '',
@@ -241,9 +440,11 @@ async function readSheet(opts = {}) {
   try {
     stats.reads += 1;
     const resp = await getJSON(url, config.gas.timeoutMs || 15000);
+
     if (!resp || resp.success !== true) {
       return { success: false, error: resp?.error || 'GAS balas success:false' };
     }
+
     return {
       success: true,
       sheet: resp.sheet,
@@ -260,11 +461,13 @@ async function readSheet(opts = {}) {
   }
 }
 
-// ------------------------------------------------------------
+// ============================================================
 // ping
-// ------------------------------------------------------------
+// ============================================================
 async function ping() {
-  if (!config.gas.enabled) return { ok: false, error: 'GAS_WEB_APP_URL belum diisi' };
+  if (!config.gas.enabled) {
+    return { ok: false, error: 'GAS_WEB_APP_URL belum diisi' };
+  }
   try {
     const url = `${config.gas.webAppUrl}?action=ping`;
     const resp = await getJSON(url, 8000);
@@ -274,6 +477,9 @@ async function ping() {
   }
 }
 
+// ============================================================
+// getStats
+// ============================================================
 function getStats() {
   return {
     ...stats,
@@ -283,6 +489,9 @@ function getStats() {
   };
 }
 
+// ============================================================
+// Export
+// ============================================================
 module.exports = {
   appendRow,
   readSheet,

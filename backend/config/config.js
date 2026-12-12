@@ -85,12 +85,19 @@ const config = {
     }
   },
 
+  // ============================================
+  // Google Apps Script (GAS)
+  // ============================================
+  // Timeout 25s: cold start GAS biasanya 15-25s.
+  // Kalau timeout <25s, request pertama sering timeout lalu
+  // retry berhasil (yang sudah kita lihat di log).
+  // ============================================
   gas: {
-    webAppUrl:   process.env.GAS_WEB_APP_URL   || '',
-    webAppToken: process.env.GAS_WEB_APP_TOKEN || '',
-    timeoutMs:   15000,
-    maxRetries:  3,
-    retryDelayMs: 2000
+    webAppUrl:    process.env.GAS_WEB_APP_URL   || '',
+    webAppToken:  process.env.GAS_WEB_APP_TOKEN || '',
+    timeoutMs:    toInt(process.env.GAS_TIMEOUT_MS, 25000),
+    maxRetries:   toInt(process.env.GAS_MAX_RETRIES, 3),
+    retryDelayMs: toInt(process.env.GAS_RETRY_DELAY_MS, 2000)
   },
 
   telegram: {
@@ -138,7 +145,16 @@ const config = {
     peltier: { coolLimit: 3.0, heatLimit: 3.0, pwmMin: 0, pwmMax: 255 },
     fan: { pwmMin: 0, pwmMax: 255 },
     heatsink: { minPwm: 60, maxPwm: 255, curve: 0.7 },
-    power: { voltageMin: 10.5, voltageMax: 13.5, currentMax: 6.0, powerMax: 60.0 }
+    // Disamakan dengan ESP32 Config.h:
+    //   vMin=10.5, vMax=13.5, iMax=10.0, pMax=120.0
+    // Backend sebelumnya pakai currentMax=6, powerMax=60 → false CRITICAL
+    // saat beban normal (peltier + 2 fan bisa 60-80W).
+    power: {
+      voltageMin: 10.5,
+      voltageMax: 13.5,
+      currentMax: 10.0,
+      powerMax:   120.0
+    }
   },
 
   intervals: {
@@ -177,8 +193,6 @@ function validate() {
     }
 
     // Credential: OPSIONAL. Hanya wajib kalau broker butuh auth.
-    // Public broker (broker.emqx.io, test.mosquitto.org, dll) tidak butuh auth.
-    // Kalau user isi salah satu (username/password), keduanya harus ada.
     const hasUser = Boolean(config.mqtt.username);
     const hasPass = Boolean(config.mqtt.password);
 

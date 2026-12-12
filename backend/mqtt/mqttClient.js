@@ -59,7 +59,6 @@ emitter.setMaxListeners(50);
 function safeBrokerUrl(url) {
   if (!url) return '(empty)';
   try {
-    // Kalau URL mengandung @ (user:pass@host), masking password
     const u = new URL(url.replace(/^mqtts?:\/\//, 'https://'));
     const host = u.hostname;
     const port = u.port || 'default';
@@ -112,37 +111,48 @@ function handleIncomingMessage(topic, buffer) {
   const raw = buffer.toString('utf8');
   let payload = null;
 
-  // Parse JSON kalau bisa
   try {
     payload = JSON.parse(raw);
   } catch {
     payload = null;  // bukan JSON, biarkan raw
   }
 
-  // Log ringkas
-  const category = mqttTopics.getCategory(topic);
-  if (config.logLevel === 'debug') {
-    log.debug(`← [${category}] ${topic}`, payload || raw);
-  } else {
-    log.info(`← [${category}] ${topic}`);
-  }
+  // ═══════════════════════════════════════════════════════════
+  // FIX: log setiap message di DEBUG (bukan INFO).
+  //
+  // Sebelumnya:
+  //   if (config.logLevel === 'debug') log.debug(...)
+  //   else                             log.info(...)
+  //
+  // Akibat: saat LOG_LEVEL=info (default), setiap message MQTT
+  // (telemetry, actuator, power, selfmonitoring, fuzzypid, status
+  // — 5-8 message/detik dari ESP32) muncul di log → ratusan
+  // baris per menit, menenggelamkan log penting lain.
+  //
+  // Sesudahnya: message trace hanya muncul saat LOG_LEVEL=debug.
+  // Untuk melihat detail message, set LOG_LEVEL=debug di .env.
+  // Untuk normal operation, biarkan LOG_LEVEL=info.
+  // ═══════════════════════════════════════════════════════════
+  log.debug(`← [${mqttTopics.getCategory(topic)}] ${topic}`, payload || raw);
 
-  // Emit event
-  emitter.emit('message', { topic, payload, raw, category });
+  emitter.emit('message', {
+    topic,
+    payload,
+    raw,
+    category: mqttTopics.getCategory(topic)
+  });
 }
 
 // ------------------------------------------------------------
 // Connect
 // ------------------------------------------------------------
 function connect() {
-  // Guard: simulation mode
   if (config.simulationMode) {
     log.warn('SIMULATION_MODE=true — MQTT TIDAK akan connect ke broker.');
     log.warn('Set SIMULATION_MODE=false di .env untuk connect ke EMQX Cloud.');
     return null;
   }
 
-  // Guard: sudah connect atau sedang connect
   if (client && client.connected) {
     log.warn('MQTT client sudah connected. Abaikan connect().');
     return client;
@@ -152,7 +162,6 @@ function connect() {
     return client;
   }
 
-  // Guard: credential wajib ada
   if (!config.mqtt.brokerUrl) {
     log.error('MQTT_BROKER_URL kosong. Tidak bisa connect.');
     return null;
@@ -192,7 +201,6 @@ function connect() {
       log.debug(`  Session present: ${packet.sessionPresent}`);
     }
 
-    // Subscribe topik ESP32
     const subscribeList = mqttTopics.getSubscribeList();
     client.subscribe(subscribeList, { qos: 1 }, (err, granted) => {
       if (err) {
@@ -258,7 +266,6 @@ function connect() {
     isConnecting = false;
     log.error('MQTT error:', err.message);
 
-    // Cek pola error umum
     if (err.message && err.message.includes('Not authorized')) {
       log.error('→ Cek MQTT_USERNAME & MQTT_PASSWORD di .env');
     } else if (err.message && err.message.includes('ECONNREFUSED')) {
@@ -271,7 +278,7 @@ function connect() {
   });
 
   // ----------------------------------------------------------
-  // Event: end (setelah disconnect dipanggil)
+  // Event: end
   // ----------------------------------------------------------
   client.on('end', () => {
     log.info('MQTT client ended');
@@ -296,7 +303,7 @@ function disconnect() {
 }
 
 // ------------------------------------------------------------
-// Publish (delegate ke mqttPublisher di Step 2 FILE 5)
+// Publish
 // ------------------------------------------------------------
 function publish(topic, payload, options = {}) {
   return new Promise((resolve, reject) => {
@@ -313,7 +320,8 @@ function publish(topic, payload, options = {}) {
         log.error(`Publish gagal → ${topic}:`, err.message);
         return reject(err);
       }
-      log.debug(`→ ${topic}`, message.length > 200 ? message.slice(0, 200) + '…' : message);
+      log.debug(`→ ${topic}`,
+        message.length > 200 ? message.slice(0, 200) + '…' : message);
       resolve();
     });
   });
@@ -345,17 +353,9 @@ function getStatus() {
 // ------------------------------------------------------------
 // Event subscription (public)
 // ------------------------------------------------------------
-function on(event, listener) {
-  emitter.on(event, listener);
-}
-
-function off(event, listener) {
-  emitter.off(event, listener);
-}
-
-function once(event, listener) {
-  emitter.once(event, listener);
-}
+function on(event, listener)  { emitter.on(event, listener); }
+function off(event, listener) { emitter.off(event, listener); }
+function once(event, listener){ emitter.once(event, listener); }
 
 // ------------------------------------------------------------
 // Export

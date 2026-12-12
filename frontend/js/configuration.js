@@ -3,15 +3,10 @@
  * configuration.js — Configuration Page Handler
  * ------------------------------------------------------------
  * STEP 11: Form konfigurasi lengkap.
- *
- * Fitur:
- *   - Load config dari /api/config
- *   - Populate ke form
- *   - Track "dirty" state (perubahan belum disave)
- *   - Save → POST /api/config
- *   - Reload dari server
- *   - WS sync: kalau user lain ubah config, form auto-update
- *     (hanya kalau form ini tidak sedang dirty)
+ * 
+ * FIX: Menambahkan flag isSaving untuk mencegah warning palsu
+ * saat WS mengirim balik config yang baru saja kita simpan.
+ * NEW: Menambahkan controlMode untuk saklar Fuzzy-PID / On-Off.
  * ============================================================
  */
 
@@ -22,6 +17,7 @@ const Configuration = (() => {
   const subs = [];
   const el = {};
   let dirty = false;
+  let isSaving = false; // ★ Flag untuk mencegah warning palsu
   let lastLoadedConfig = null;
 
   // ----------------------------------------
@@ -41,6 +37,8 @@ const Configuration = (() => {
       'cfg-dirty-badge', 'cfg-reload', 'cfg-save',
       // setpoint
       'cfg-sp-temp', 'cfg-sp-hum', 'cfg-sp-nh3', 'cfg-nh3-emerg',
+      // control mode
+      'cfg-control-mode',
       // pid peltier
       'cfg-peltier-kp', 'cfg-peltier-ki', 'cfg-peltier-kd',
       // pid fan temp
@@ -73,7 +71,7 @@ const Configuration = (() => {
   function _val(id) {
     const node = el[id];
     if (!node) return undefined;
-    if (node.type === 'number') {
+    if (node.type === 'number' || node.tagName === 'SELECT') {
       const v = Number(node.value);
       return Number.isFinite(v) ? v : undefined;
     }
@@ -99,6 +97,9 @@ const Configuration = (() => {
     _setInput('cfg-sp-hum',    cfg.setpoint?.humidity);
     _setInput('cfg-sp-nh3',    cfg.setpoint?.nh3);
     _setInput('cfg-nh3-emerg', cfg.setpoint?.nh3Emergency);
+
+    // control mode (0 = Fuzzy, 1 = On-Off)
+    _setInput('cfg-control-mode', cfg.controlMode !== undefined ? cfg.controlMode : 0);
 
     // pid peltier
     _setInput('cfg-peltier-kp', cfg.pid?.peltier?.kp);
@@ -143,6 +144,8 @@ const Configuration = (() => {
         nh3:         _val('cfg-sp-nh3'),
         nh3Emergency:_val('cfg-nh3-emerg')
       },
+      // ★ Ambil nilai controlMode dari dropdown
+      controlMode: _val('cfg-control-mode'),
       pid: {
         peltier: {
           kp: _val('cfg-peltier-kp'),
@@ -213,6 +216,8 @@ const Configuration = (() => {
     const payload = readConfigFromForm();
     console.log('[Configuration] Save:', payload);
 
+    isSaving = true; // ★ Set flag saving
+    
     const btn = el['cfg-save'];
     if (btn) { btn.disabled = true; btn.textContent = '💾 Menyimpan…'; }
 
@@ -226,12 +231,8 @@ const Configuration = (() => {
         }
         _setDirty(false);
 
-        const mqttNote = result.data.mqttSent === false
-          ? ' (MQTT belum sync)'
-          : '';
+        const mqttNote = result.data.mqttSent === false ? ' (MQTT belum sync)' : '';
         console.log(`[Configuration] ✅ ${result.data.message}${mqttNote}`);
-
-        // Toast-ish feedback
         _showFlash('ok', '✓ Tersimpan' + mqttNote);
       } else {
         const errMsg = result.data?.error || `HTTP ${result.status}`;
@@ -242,6 +243,7 @@ const Configuration = (() => {
       console.error('[Configuration] Save error:', err);
       _showFlash('err', `✗ ${err.message}`);
     } finally {
+      isSaving = false; // ★ Reset flag saving
       if (btn) { btn.disabled = !dirty; btn.textContent = '💾 Simpan ke ESP32'; }
     }
   }
@@ -267,6 +269,7 @@ const Configuration = (() => {
   function bindDirtyTracking() {
     const ids = [
       'cfg-sp-temp', 'cfg-sp-hum', 'cfg-sp-nh3', 'cfg-nh3-emerg',
+      'cfg-control-mode', // ★ Tambahkan ini
       'cfg-peltier-kp', 'cfg-peltier-ki', 'cfg-peltier-kd',
       'cfg-fanT-kp', 'cfg-fanT-ki', 'cfg-fanT-kd',
       'cfg-fanH-kp', 'cfg-fanH-ki', 'cfg-fanH-kd',
@@ -302,7 +305,6 @@ const Configuration = (() => {
 
     console.log('[Configuration] mount');
 
-    // Cek form ada
     if (!el['cfg-sp-temp']) {
       console.warn('[Configuration] Form tidak ditemukan');
       mounted = false;
@@ -312,19 +314,19 @@ const Configuration = (() => {
     bindButtons();
     bindDirtyTracking();
 
-    // Load awal dari REST
     loadConfig();
 
-    // WS sync — kalau user lain ubah, update form (kalau tidak dirty)
+    // ★ WS Sync: Abaikan jika kita sedang menyimpan
     _on('config', (newCfg) => {
+      if (isSaving) return; // Abaikan broadcast dari save kita sendiri
+      
       console.log('[Configuration] Config dari WS (user lain)');
       if (!dirty) applyConfigToForm(newCfg);
       else _showFlash('err', '! Server config berubah');
     });
 
-    // 'update' event juga bisa bawa configuration section
     _on('update', (msg) => {
-      if (msg.section === 'configuration') {
+      if (msg.section === 'configuration' && !isSaving) {
         if (!dirty) applyConfigToForm(msg.data);
       }
     });
